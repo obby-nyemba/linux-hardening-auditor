@@ -1,91 +1,116 @@
 # Linux Hardening Auditor
 
-A read-only security checker for Linux. It runs a set of checks, tells you what's weak, and gives you the exact command to fix each problem. It ends with a score.
+A Bash security checker for Linux. It reports weak settings, suggests fixes and shows what changed since the last run. The audit does not change your system settings; it only saves its own history file.
 
 ## Quick start
 
-```
+```bash
 git clone https://github.com/obby-nyemba/linux-hardening-auditor.git
 cd linux-hardening-auditor
-chmod +x audit.sh
-./audit.sh
+sudo ./audit.sh
 ```
 
-To also scan other devices on your network:
+It runs without `sudo`, but SSH, password, sudo rule and some firewall checks are then skipped.
 
-```
-./audit.sh --network
-```
+## Requirements
 
-Only use `--network` on networks you own or have permission to test. It sends connection attempts to other devices.
+- Bash 4.4 or newer and standard Linux tools. On Alpine: `apk add bash`.
+- Package manager: pacman, apt, dnf or apk.
+- Optional: `pacman-contrib` (Arch updates), `arch-audit` (Arch vulnerabilities), `iproute2` (ports), `nmap` (network scan), `libnotify` (notifications).
 
-Safe to run as a normal user. Some checks go deeper with `sudo`, and the script skips gracefully if you're not root.
+## Commands
+
+| Command | What it does |
+|---|---|
+| `sudo ./audit.sh` | Full local audit |
+| `sudo ./audit.sh --network` | Also scans other devices on your network |
+| `./audit.sh --explain TOPIC` | Plain-English help |
+| `sudo ./install.sh 18:00` | Daily audit at 18:00 (systemd) |
+
+Topics: ssh, firewall, ports, updates, permissions, accounts, kernel, services, encryption, suid, keys, docker, home.
+
+Only use `--network` on networks you own or have permission to test.
 
 ## What it checks
 
-| Check | What it looks at |
+- SSH settings, firewall and listening ports
+- Pending updates, and known vulnerabilities on Arch
+- File permissions, SSH private keys and home folders
+- Accounts, sudo rules and the docker group
+- Kernel settings, old plain-text services and disk encryption
+- SUID files that no package owns
+
+## Reading the results
+
+| Label | Meaning |
 |---|---|
-| SSH | Root login allowed, password auth allowed, empty passwords permitted |
-| Firewall | Whether ufw / firewalld / nftables / iptables is active |
-| Open ports | Listening TCP ports, flags commonly-risky ones (Telnet, FTP, RDP, Redis, etc.) |
-| Pending updates | Outstanding package updates (pacman, apt, or dnf, auto-detected) |
-| Network devices | Opt-in with `--network`. Lists other devices on your LAN and flags risky open ports (Telnet, FTP, RDP, Redis, etc.) |
+| PASS | Looks fine |
+| WARN | Worth reviewing |
+| FAIL | Fix soon |
+| SKIP | Could not or did not need to check; not scored |
+| ACCEPTED | On your accept list; not scored |
 
-## Example output
+The report ends with up to three problems to fix first. A good score does not prove the system is secure.
+
+## Accept list
+
+Add the ID shown beside a warning, then your reason:
 
 ```
-Linux Hardening Auditor
-Host: mypc  |  Date: Wed Nov 11 2026
-
-== SSH Configuration ==
-✅ PASS  Root login over SSH is disabled
-⚠️  WARN  Password authentication is enabled
-         Fix: Set up SSH keys, then set 'PasswordAuthentication no' in /etc/ssh/sshd_config
-
-==================================
-Score: 1/2 checks passed
-==================================
+no-encrypted-volume-detected   # test machine
 ```
 
-Every warning includes a `Fix:` line with what to change.
+- With `sudo`: `/etc/hardening-auditor/accept.conf` (owned by root, not writable by others)
+- Without: `~/.config/hardening-auditor/accept.conf`
 
-## Network scan (opt-in)
+## Changes since last run
 
-`./audit.sh --network` adds a "Network Devices" section. It:
+`NEW` is a problem that was not there last time. `GONE` means it was fixed, accepted or not checked. History is kept separately for normal, `sudo` and `--network` runs:
 
-- finds your local network and the other devices on it,
-- lists each device with its IP, MAC address and hostname (your router is tagged),
-- checks each device for 13 commonly risky open ports,
-- adds the results to your score.
+- `sudo`: `/var/lib/hardening-auditor/`
+- Normal: `~/.local/state/hardening-auditor/`
 
-It needs only bash and standard Linux tools. If `nmap` is installed, it uses it for faster and more accurate port scanning, and it uses `ping` for discovery when available. Without them it falls back to plain bash connections.
+## Scheduling and notifications
 
+```bash
+sudo ./install.sh 07:30                                   # set or change the time
+systemctl list-timers hardening-audit.timer               # next run
+sudo systemctl start hardening-audit.service              # run now
+sudo journalctl -u hardening-audit.service -o cat         # read reports
+```
 
-Limits: devices that are asleep or isolated by the router (common on phone hotspots and guest Wi-Fi) won't show up, and it only checks common ports, not all 65,535.For a full scan of all ports on one device, run `nmap -p- DEVICE_IP` yourself.
+The installer copies the code to `/usr/local/lib/hardening-auditor`. Run it again after updating. Missed runs happen after the next start-up. You are notified about new problems (on the first run, failures) while logged in. Window managers such as Hyprland need a notification daemon (`mako` or `dunst`).
 
+To uninstall:
 
-You can also run it on its own: `./checks/network.sh`
+```bash
+sudo systemctl disable --now hardening-audit.timer
+sudo rm /etc/systemd/system/hardening-audit.{service,timer}
+sudo rm -r /usr/local/lib/hardening-auditor
+sudo systemctl daemon-reload
+```
 
-## Planned checks (good first issues)
+History and accept files are left in place.
 
-- World-writable files outside expected directories
-- Users with empty passwords (`/etc/shadow`)
-- `NOPASSWD` entries in sudoers
-- Kernel version vs. current stable
+## Project layout
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Each check is a single file under `checks/`, so adding one is self-contained.
+```
+audit.sh        entry point
+install.sh      sets up the daily timer
+notify.sh       runs the audit and sends notifications
+lib/            detection, output, history, explanations
+checks/         the checks
+```
 
-## Design goals
+## Adding a check
 
-- **Zero dependencies** beyond bash and standard Linux tools
-- **Explains, not just flags**: every warning includes the exact fix command
-- **Read-only**: never changes your system, only reports on it
-- **Distro-aware** where it matters (pacman vs apt vs dnf, etc.)
+1. Create `checks/name.sh` with a function `check_name`.
+2. Report with `section`, `pass`, `warn "message" "fix" id`, `fail` (same arguments) or `skip`. Give a fixed `id` if the message contains numbers that change.
+3. Call `check_name` in `audit.sh`, and add an `--explain` topic in `lib/explain.sh`.
+4. Keep checks read-only and SKIP when a tool is missing.
 
-## Releases
+## Testing status
 
-See the [Releases page](https://github.com/obby-nyemba/linux-hardening-auditor/releases) for version history and what changed in each one.
+Run so far only on a test machine with apt and without systemd, SSH or a firewall. The pacman, dnf and apk paths, `arch-audit`, SSH checks, network scan, installer and notifications still need testing.
 
-## License
-
-MIT, see [LICENSE](LICENSE).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Licensed under MIT, see [LICENSE](LICENSE).

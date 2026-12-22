@@ -1,68 +1,34 @@
 #!/usr/bin/env bash
-# checks/updates.sh — checks for pending package updates
-# Distro-aware: supports pacman (Arch), apt (Debian/Ubuntu), dnf (Fedora/RHEL)
+# checks/updates.sh: pending package updates (never refreshes system package lists)
 
 check_updates() {
     section "Pending Updates"
+    local out rc count fix
+    case "$PKG_MANAGER" in
+        pacman)
+            fix="sudo pacman -Syu"
+            command -v checkupdates >/dev/null 2>&1 || { skip "Install pacman-contrib to check for updates"; return; }
+            out=$(checkupdates 2>/dev/null); rc=$?
+            [[ $rc -eq 0 || $rc -eq 2 ]] || { skip "checkupdates failed (offline?)"; return; }
+            count=$(grep -c . <<< "$out") ;;
+        apt)
+            fix="sudo apt update && sudo apt upgrade"
+            out=$(apt list --upgradable 2>/dev/null) || { skip "apt failed"; return; }
+            count=$(grep -c 'upgradable from' <<< "$out") ;;
+        dnf)
+            fix="sudo dnf upgrade"
+            out=$(dnf check-update --quiet 2>/dev/null); rc=$?
+            [[ $rc -eq 0 || $rc -eq 100 ]] || { skip "dnf check-update failed (offline?)"; return; }
+            count=$(awk '/^Obsoleting/{exit} NF==3' <<< "$out" | grep -c .) ;;
+        apk)
+            fix="sudo apk update && sudo apk upgrade"
+            out=$(apk version -l '<' 2>/dev/null) || { skip "apk failed"; return; }
+            count=$(grep -c ' < ' <<< "$out") ;;
+        *)  skip "No supported package manager (pacman, apt, dnf, apk)"; return ;;
+    esac
 
-    if command -v pacman >/dev/null 2>&1; then
-        _check_updates_pacman
-    elif command -v apt >/dev/null 2>&1; then
-        _check_updates_apt
-    elif command -v dnf >/dev/null 2>&1; then
-        _check_updates_dnf
-    else
-        warn "No supported package manager found (pacman, apt, dnf)" \
-             "This check currently supports Arch, Debian/Ubuntu, and Fedora/RHEL"
-    fi
-}
-
-_check_updates_pacman() {
-    if ! command -v checkupdates >/dev/null 2>&1; then
-        warn "checkupdates not found (part of pacman-contrib)" \
-             "Install with: sudo pacman -S pacman-contrib"
-        return
-    fi
-
-    local count
-    count=$(checkupdates 2>/dev/null | wc -l)
-
-    if [ "$count" -eq 0 ]; then
-        pass "System is up to date (pacman)"
-    elif [ "$count" -le 10 ]; then
-        warn "$count package update(s) available" "Run: sudo pacman -Syu"
-    else
-        fail "$count package updates available — system is significantly behind" \
-             "Run: sudo pacman -Syu"
-    fi
-}
-
-_check_updates_apt() {
-    # apt list --upgradable requires an up-to-date index; we don't run
-    # 'apt update' ourselves since that would modify system state.
-    local count
-    count=$(apt list --upgradable 2>/dev/null | grep -c "upgradable")
-
-    if [ "$count" -eq 0 ]; then
-        pass "System is up to date (apt), based on the last 'apt update'"
-    elif [ "$count" -le 10 ]; then
-        warn "$count package update(s) available" "Run: sudo apt update && sudo apt upgrade"
-    else
-        fail "$count package updates available — system is significantly behind" \
-             "Run: sudo apt update && sudo apt upgrade"
-    fi
-}
-
-_check_updates_dnf() {
-    local count
-    count=$(dnf check-update --quiet 2>/dev/null | grep -cE "^\S+\s+\S+\s+\S+$")
-
-    if [ "$count" -eq 0 ]; then
-        pass "System is up to date (dnf)"
-    elif [ "$count" -le 10 ]; then
-        warn "$count package update(s) available" "Run: sudo dnf upgrade"
-    else
-        fail "$count package updates available — system is significantly behind" \
-             "Run: sudo dnf upgrade"
-    fi
+    [[ "$PKG_MANAGER" == apt || "$PKG_MANAGER" == apk ]] && echo "  Note: based on your last package list refresh."
+    if [[ $count -eq 0 ]]; then pass "No pending updates ($PKG_MANAGER)"
+    elif [[ $count -le 10 ]]; then warn "$count update(s) available" "$fix" updates
+    else fail "$count updates available" "$fix" updates; fi
 }
