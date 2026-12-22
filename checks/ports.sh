@@ -5,7 +5,7 @@ check_ports() {
     section "Open Listening Ports"
 
     if ! command -v ss >/dev/null 2>&1; then
-        warn "'ss' not found, skipping port check" "Install iproute2"
+        skip "'ss' not found (install iproute2)"
         return
     fi
 
@@ -13,7 +13,7 @@ check_ports() {
     local risky_ports="23 21 445 3389 6379 27017 9200 5900"
 
     local listening
-    listening=$(ss -tlnH 2>/dev/null | awk '{print $4}' | awk -F: '{print $NF}' | sort -un)
+    listening=$(ss -tlnH 2>/dev/null | awk '$4 !~ /^(127\.|\[::1\])/ {print $4}' | awk -F: '{print $NF}' | sort -un)
 
     if [ -z "$listening" ]; then
         pass "No TCP ports are listening"
